@@ -35,7 +35,7 @@ def settings(tmp_path, **kw):
                     go2rtc_api="http://127.0.0.1:9", rtp_port_min=31300, rtp_port_max=31319, **kw)
 
 
-def test_sounds_api(tmp_path):
+def test_sounds_api(tmp_path, monkeypatch):
     with TestClient(create_app(settings(tmp_path))) as c:
         c.post("/api/setup", json={"password": "secret1234"})
         r = c.post("/api/sounds?name=Door%20chime", content=make_wav(1.0), headers={"Content-Type": "audio/wav"})
@@ -43,6 +43,8 @@ def test_sounds_api(tmp_path):
         snd = r.json()
         assert snd["name"] == "Door chime" and abs(snd["duration"] - 1.0) < 0.02
         assert c.post("/api/sounds?name=x", content=b"junk").status_code == 400
+        monkeypatch.setattr("cam2sip.web.app.MAX_UPLOAD_BYTES", 6)
+        assert c.post("/api/sounds", content=iter([b"1234", b"5678"])).status_code == 413
         wav = c.get(f"/api/sounds/{snd['id']}.wav")
         assert wav.status_code == 200 and wav.content[:4] == b"RIFF"
         assert c.put(f"/api/sounds/{snd['id']}", json={"name": "Chime"}).json()["name"] == "Chime"
@@ -89,7 +91,7 @@ async def test_camera_notice_plays_before_mic_opens(tmp_path):
         return None
     engine.go2rtc.play = fake_play
     engine.go2rtc.stop_play = noop
-    snd = engine.sounds.add("notice", make_wav(0.6, 16000, 1))
+    snd = await engine.sounds.add("notice", make_wav(0.6, 16000, 1))
     cam = Camera(name="Door", host="10.0.0.5", cloud_password="x", notify_enabled=True, notify_sound=snd.id)
     far_end = bytearray()
     link = CameraLink(engine, cam, lambda codec, payload: far_end.extend(payload))
@@ -121,7 +123,7 @@ async def test_camera_notice_plays_before_mic_opens(tmp_path):
 async def test_menu_pcm_mixes_tts_and_sounds(tmp_path):
     store = Store(tmp_path)
     engine = Engine(settings(tmp_path), store)
-    snd = engine.sounds.add("greet", make_wav(0.5))
+    snd = await engine.sounds.add("greet", make_wav(0.5))
     cam = Camera(name="Garage", host="h")
     store.config.cameras.append(cam)
     b = Bridge(phone_id="p", mode="ivr", ivr_greeting_sound=snd.id, ivr_voice="en-us",
@@ -129,3 +131,20 @@ async def test_menu_pcm_mixes_tts_and_sounds(tmp_path):
     pcm = await engine.menu_pcm(b)
     tts_only = await engine.tts.pcm("Press 1 for Garage.", b.ivr_voice, b.ivr_speed)
     assert len(pcm) == 4000 + 2400 + len(tts_only)
+
+
+async def test_wav_conversion_runs_off_event_loop(tmp_path, monkeypatch):
+    import threading
+    from cam2sip import sounds
+
+    loop_thread = threading.get_ident()
+    convert = sounds.wav_to_8k
+
+    def checked_convert(data):
+        assert threading.get_ident() != loop_thread
+        return convert(data)
+
+    monkeypatch.setattr(sounds, "wav_to_8k", checked_convert)
+    library = sounds.SoundLibrary(Store(tmp_path))
+    sound = await library.add("test", make_wav(0.1))
+    assert library.get(sound.id) is sound

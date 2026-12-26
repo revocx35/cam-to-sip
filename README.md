@@ -279,6 +279,8 @@ rest_command:
     payload: '{"target": "600"}'
 ```
 
+Enable the bridge, phone and camera before dialing. Dialing and speaker tests reserve the camera until they finish.
+
 Trigger it from a doorbell button, a Frigate `person` event, and so on. The full API is described in [docs/api.md](docs/api.md) and served live at `http://<server>:8090/api/docs`.
 
 ## telerouter

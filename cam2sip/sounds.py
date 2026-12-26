@@ -8,6 +8,7 @@ uploads WAV; the API accepts PCM WAV of any rate / channels / bit depth.
 from __future__ import annotations
 
 import array
+import asyncio
 import io
 import logging
 import time
@@ -75,8 +76,8 @@ class SoundLibrary:
     def get(self, sid: str) -> Sound | None:
         return next((s for s in self.store.config.sounds if s.id == sid), None)
 
-    def add(self, name: str, data: bytes) -> Sound:
-        samples = wav_to_8k(data)
+    async def add(self, name: str, data: bytes) -> Sound:
+        samples = await asyncio.to_thread(wav_to_8k, data)
         sound = Sound(id=new_id(), name=(name.strip() or "sound")[:80],
                       duration=round(len(samples) / 8000, 2), created=time.time())
         self.path(sound.id).write_bytes(to_wav(samples))

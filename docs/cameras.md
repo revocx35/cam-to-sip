@@ -101,5 +101,5 @@ The trade-off: while the boost is up, the room's background noise is raised by t
 | **Call** | opens a browser call: live video, camera audio, push-to-talk (see the README's *Browser calls*) |
 | **Check** | probes mic and speaker through go2rtc and shows the codecs |
 | **Listen 4s** | records 4 s from the camera mic and plays it in your browser (unprocessed: without adaptive gain) |
-| **Test speaker** | plays a two-tone chime through the camera speaker, over the same path calls use |
+| **Test speaker** | plays a two-tone chime through the camera speaker, reserving the camera until playback and cleanup finish |
 | Snapshot | live JPEG from go2rtc (needs video in the mic source) |
