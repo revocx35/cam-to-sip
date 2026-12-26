@@ -220,8 +220,10 @@ class BridgeSession:
         self.link: CameraLink | None = None
         self.phase = "starting"
         self.pacer: Pacer | None = None
+        self._buffer_codec = self.phone_codec
         self.tasks: list[asyncio.Task] = []
         self.visited: list[str] = []
+        self._prompt_codec = self.phone_codec
         self._prompt = b""
         self._prompt_pos = 0
         self._prompt_done = asyncio.Event()
@@ -288,7 +290,11 @@ class BridgeSession:
     # -- camera -> phone (with prompts taking priority) -------------------------------------
     def _on_mic(self, codec: str, payload: bytes) -> None:
         if self.pacer and self.call.codec and self.phase == "connected":
-            self.pacer.push(g711.convert(payload, codec, self.phone_codec, self.bridge.mic_gain_db))
+            if self._buffer_codec != self.phone_codec:
+                self.pacer.buf.clear()
+                self.pacer.primed = False
+                self._buffer_codec = self.phone_codec
+            self.pacer.push(g711.convert(payload, codec, self._buffer_codec, self.bridge.mic_gain_db))
 
     def _to_phone(self, frame: bytes) -> None:
         if self._prompt:
@@ -296,14 +302,23 @@ class BridgeSession:
             self._prompt_pos += 160
             if self._prompt_pos >= len(self._prompt):
                 self._stop_prompt()
+            if self._prompt_codec != self.phone_codec:
+                chunk = g711.convert(chunk, self._prompt_codec, self.phone_codec)
             if len(chunk) < 160:
                 chunk += bytes([g711.SILENCE.get(self.phone_codec, 0xD5)]) * (160 - len(chunk))
             frame = chunk
+        elif self.pacer and frame is self.pacer.silence:
+            # Outbound calls start the pacer before the answer selects a codec.
+            if frame[0] != g711.SILENCE[self.phone_codec]:
+                frame = self.pacer.silence = g711.silence(self.phone_codec, len(frame))
+        elif self._buffer_codec != self.phone_codec:
+            frame = g711.convert(frame, self._buffer_codec, self.phone_codec)
         call = self.call
         if call.state == "active" and call.rtp and call.negotiated:
             call.rtp.send(call.negotiated.remote_pt, frame, len(frame))
 
-    def _play(self, audio: bytes) -> None:
+    def _play(self, audio: bytes, codec: str) -> None:
+        self._prompt_codec = codec
         self._prompt, self._prompt_pos = audio, 0
         if audio:
             self._prompt_done.clear()
@@ -319,7 +334,7 @@ class BridgeSession:
             return
         b = self.bridge
         pcm = await self.engine.prompt_pcm(text, sound, b.ivr_voice, b.ivr_speed)
-        self._play(g711.encode_pcm(pcm, self.phone_codec))
+        self._play(g711.encode_pcm(pcm, self.phone_codec), self.phone_codec)
         await self._prompt_done.wait()
 
     # -- IVR menu ----------------------------------------------------------------------------
@@ -329,8 +344,6 @@ class BridgeSession:
 
     def _start_menu(self) -> None:
         self.phase = "menu"
-        while not self._digits.empty():
-            self._digits.get_nowait()
         self.tasks.append(asyncio.create_task(self._menu_loop()))
 
     async def _wait_digit(self, timeout: float) -> str | None:
@@ -345,12 +358,14 @@ class BridgeSession:
         await self.call.answered.wait()
         await asyncio.sleep(0.4)          # let the media path settle before speaking
         options = {o.digit: o for o in b.ivr_options}
-        menu_audio = g711.encode_pcm(await engine.menu_pcm(b), self.phone_codec)
+        menu_pcm = await engine.menu_pcm(b)
+        menu_codec = self.phone_codec
+        menu_audio = g711.encode_pcm(menu_pcm, menu_codec)
         for _ in range(b.ivr_repeats):
             if self.call.state != "active":
                 return
             if self._digits.empty():          # a key pressed during the last prompt skips the menu
-                self._play(menu_audio)
+                self._play(menu_audio, menu_codec)
             digit = await self._wait_digit(len(menu_audio) / 8000 + b.ivr_timeout)
             if digit is None:
                 continue
@@ -381,6 +396,13 @@ class BridgeSession:
         if self.phase != "connected":
             return
         self.phase = "menu"
+        self._stop_prompt()
+        if self.pacer:
+            self.pacer.buf.clear()
+            self.pacer.primed = False
+        # Discard old choices before teardown so new keys survive stop_play().
+        while not self._digits.empty():
+            self._digits.get_nowait()
         await self._disconnect()
         self._start_menu()
 
@@ -483,7 +505,7 @@ class Engine:
         self.talk_server = TalkServer("127.0.0.1", settings.talk_port)
         self.tts = tts.Tts(data_dir=settings.data_dir, piper_port=settings.piper_port)
         self.sounds = SoundLibrary(store)
-        self.busy: dict[str, Call] = {}                # camera id -> call
+        self.busy: dict[str, Call | WebCall | None] = {}  # None reserves a camera during dialing or tests
         self.sessions: dict[str, BridgeSession] = {}   # call id -> session
         self.call_meta: dict[str, dict] = {}           # call id -> bridge/camera/phone ids
         self.probes: dict[str, dict] = {}              # camera id -> last probe result
@@ -667,7 +689,7 @@ class Engine:
         await session.start()   # connect camera audio (or prepare the menu) while ringing
         if bridge.answer_delay > 0:
             try:
-                await asyncio.wait_for(asyncio.shield(call.ended.wait()), bridge.answer_delay)
+                await asyncio.wait_for(call.ended.wait(), bridge.answer_delay)
             except TimeoutError:
                 pass
         if call.state == "ringing":
@@ -685,24 +707,29 @@ class Engine:
             raise ValueError("that camera is not part of this bridge")
         camera = self.store.camera(cid)
         account = self.ua.accounts.get(bridge.phone_id)
-        if not camera or not account:
-            raise ValueError("bridge camera or phone is missing/disabled")
+        if not bridge.enabled or not camera or not camera.enabled or not account:
+            raise ValueError("bridge, camera or phone is missing/disabled")
         if account.state != "registered":
             raise ValueError(f"phone is not registered ({account.state})")
         if camera.id in self.busy:
             raise CameraBusy(f"camera {camera.name} is already in a call")
-        call = await account.dial(target)
+        # DNS and RTP allocation both yield before the call exists.
+        self.busy[camera.id] = None
+        try:
+            call = await account.dial(target)
+        finally:
+            del self.busy[camera.id]
         self.busy[camera.id] = call
         session = BridgeSession(self, bridge, call, camera)
         self._attach(call, session, bridge)
         await session.start()
-        asyncio.create_task(self._ring_timeout(call))
+        session.tasks.append(asyncio.create_task(self._ring_timeout(call)))
         log.info("calling %s from bridge '%s' (camera %s)", target, bridge.name or bridge.id, camera.name)
         return call
 
     async def _ring_timeout(self, call: Call) -> None:
         try:
-            await asyncio.wait_for(asyncio.shield(call.answered.wait()), OUTBOUND_RING_TIMEOUT)
+            await asyncio.wait_for(call.answered.wait(), OUTBOUND_RING_TIMEOUT)
         except TimeoutError:
             if call.state == "ringing":
                 await call.hangup("no answer")
@@ -836,6 +863,7 @@ class Engine:
         if not camera.talk_source():
             raise ValueError("camera has no speaker (talk) source configured")
         talk = self.talk_server.create()
+        self.busy[camera.id] = None
         try:
             await self.go2rtc.play(camera.talk_stream_name, talk.url)
             await asyncio.wait_for(talk.connected.wait(), 10)
@@ -854,8 +882,11 @@ class Engine:
             await asyncio.sleep(0.5)
             return {"ok": True, "codec": codec, "packets": talk.tx_packets}
         finally:
-            talk.close()
-            await self.go2rtc.stop_play(camera.talk_stream_name)
+            try:
+                talk.close()
+                await self.go2rtc.stop_play(camera.talk_stream_name)
+            finally:
+                del self.busy[camera.id]
 
     async def record_mic(self, camera: Camera, seconds: float = 4.0) -> bytes:
         buf = bytearray()

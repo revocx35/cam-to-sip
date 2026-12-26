@@ -102,7 +102,7 @@ Camera object:
 | POST | `/bridges` | create. A phone can have several bridges, and calls are routed by caller (see below). `409` if a caller is already listed on another enabled bridge of the same phone, or if the phone would get a second default bridge (empty `allowed_callers`) |
 | PUT | `/bridges/{id}` | update |
 | DELETE | `/bridges/{id}` | delete |
-| POST | `/bridges/{id}/call` | `{"target": "600", "camera_id": "…"}`: the camera calls a number or SIP URI → `{"call_id"}`. `camera_id` is optional (IVR bridges: which menu camera; default the first). `409` if the camera is busy or the phone isn't registered |
+| POST | `/bridges/{id}/call` | `{"target": "600", "camera_id": "…"}`: the camera calls a number or SIP URI → `{"call_id"}`. `camera_id` is optional (IVR bridges: which menu camera; default the first). `409` if the bridge, phone or camera is disabled, the phone is unregistered, or the camera is busy (including dial setup and speaker tests) |
 | GET | `/ivr/voices` | `{"available": true, "voices": [{"id": "en-us", "name": "English (America)"}, …]}` (espeak-ng voices only; see `/tts/voices`) |
 | POST | `/ivr/preview` | bridge-like body (`ivr_options`, `ivr_greeting`, `ivr_option_text`, `ivr_voice`, `ivr_speed`) or `{"text": "…", "ivr_voice": "tr"}` → `audio/wav` of the spoken menu |
 

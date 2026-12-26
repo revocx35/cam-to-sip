@@ -185,6 +185,13 @@ function phoneRoutes(pid) {
   list.sort((a, b) => (!a.allowed_callers.length) - (!b.allowed_callers.length));
   return list.map(b => `<div>${esc(callersText(b))} → ${esc(b.name || b.id)} ${b.mode === 'ivr' ? badge('IVR', 'info', true) : ''}${b.enabled ? '' : ' ' + badge('disabled')}</div>`).join('');
 }
+function canDial(b) {
+  if (!b.enabled || !phoneById(b.phone_id)?.enabled) return false;
+  return b.mode === 'ivr'
+    ? b.ivr_options.some(o => camById(o.camera_id)?.enabled)
+    : camById(b.camera_id)?.enabled;
+}
+
 function bridgeState(b, st) {
   if (!b.enabled) return badge('disabled');
   if (st.calls.some(c => c.bridge_id === b.id)) return badge('in call', 'info');
@@ -371,7 +378,7 @@ pages.dashboard = async () => {
             <td>${esc(ph ? `${ph.username}@${ph.server}` : '?')}</td>
             <td>${phoneBadge(st.phones[b.phone_id])}</td>
             <td>${bridgeState(b, st)}</td>
-            <td><button class="btn small" data-dial="${esc(b.id)}">Call…</button></td></tr>`;
+            <td><button class="btn small" data-dial="${esc(b.id)}" ${canDial(b) ? '' : 'disabled'}>Call…</button></td></tr>`;
         }).join('')}
       </table></div></div>` : ''}`;
     bindHangups(main());
@@ -720,7 +727,7 @@ pages.bridges = async () => {
             <dt>Callers</dt><dd>${esc(callersText(b))}</dd>
           </dl>
           <div class="card-actions">
-            <button class="btn small" data-act="dial">Call…</button>
+            <button class="btn small" data-act="dial" ${canDial(b) ? '' : 'disabled'}>Call…</button>
             <button class="btn small" data-act="edit">Edit</button>
             <button class="btn small danger" data-act="delete">Delete</button>
           </div></div>`;
@@ -919,7 +926,7 @@ function dialDialog(bridgeId) {
   openModal('Call from camera', `
     <form id="dial-form">
       <p class="muted" style="margin-top:0">The virtual phone calls this number. When it's answered, the camera audio is bridged (intercom / doorbell style).</p>
-      ${ivr ? `<label>Camera<select name="camera_id">${b.ivr_options.map(o => `<option value="${esc(o.camera_id)}">${esc(o.digit)} · ${esc(optionName(o))}</option>`).join('')}</select></label>` : ''}
+      ${ivr ? `<label>Camera<select name="camera_id">${b.ivr_options.filter(o => camById(o.camera_id)?.enabled).map(o => `<option value="${esc(o.camera_id)}">${esc(o.digit)} · ${esc(optionName(o))}</option>`).join('')}</select></label>` : ''}
       <label>Number or SIP URI<input name="target" required placeholder="1001"></label>
       <div class="form-actions"><button class="btn primary" type="submit">Call</button></div>
     </form>`, body => {
@@ -927,7 +934,7 @@ function dialDialog(bridgeId) {
     form.onsubmit = e => {
       e.preventDefault();
       busy($('[type=submit]', form), async () => {
-        await api('POST', `/bridges/${bridgeId}/call`, { target: form.target.value.trim(), camera_id: form.camera_id?.value });
+        await api('POST', `/bridges/${bridgeId}/call`, { target: form.elements.namedItem('target').value.trim(), camera_id: form.camera_id?.value });
         closeModal();
         toast('Calling…', 'ok');
       });
@@ -1081,6 +1088,7 @@ pages.call = async id => {
   };
 
   const mic = await call.start($('#call-video'), $('#call-img'));
+  if (call.closed) return;
   const warn = $('#mic-warning');
   if (mic === 'ready') { ptt.disabled = openMic.disabled = false; }
   else if (mic === 'insecure') {

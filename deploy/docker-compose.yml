@@ -36,6 +36,7 @@ services:
       CAM2SIP_WEB_PORT: "8090"
       CAM2SIP_HTTPS_PORT: "8443"          # 0 disables HTTPS (browser calls then listen-only)
       CAM2SIP_SIP_PORT: "5062"
+      # A camera is busy from dial setup through hangup, even before RTP starts.
       CAM2SIP_RTP_PORT_MIN: "16000"
       CAM2SIP_RTP_PORT_MAX: "16199"
       CAM2SIP_ADVERTISE_IP: ""            # empty = auto-detect the interface towards the PBX

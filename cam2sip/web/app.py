@@ -633,11 +633,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Body: a PCM WAV file (the web UI converts other formats in the browser)."""
         if int(request.headers.get("content-length") or 0) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, "file too large")
-        data = await request.body()
-        if len(data) > MAX_UPLOAD_BYTES:
-            raise HTTPException(413, "file too large")
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > MAX_UPLOAD_BYTES:
+                raise HTTPException(413, "file too large")
+            data.extend(chunk)
         try:
-            sound = engine.sounds.add(name, data)
+            sound = await engine.sounds.add(name, bytes(data))
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         return sound.model_dump()

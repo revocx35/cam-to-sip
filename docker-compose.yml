@@ -37,6 +37,7 @@ services:
       CAM2SIP_TLS_CERT: ${TLS_CERT:-}
       CAM2SIP_TLS_KEY: ${TLS_KEY:-}
       CAM2SIP_SIP_PORT: ${SIP_PORT:-5062}
+      # A camera is busy from dial setup through hangup, even before RTP starts.
       CAM2SIP_RTP_PORT_MIN: ${RTP_PORT_MIN:-16000}
       CAM2SIP_RTP_PORT_MAX: ${RTP_PORT_MAX:-16199}
       CAM2SIP_ADVERTISE_IP: ${ADVERTISE_IP:-}

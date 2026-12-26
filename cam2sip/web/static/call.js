@@ -96,8 +96,13 @@ class CameraCall {
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       this.micState = 'insecure';
     } else {
-      try { await this._startMic(); this.micState = 'ready'; }
-      catch (e) { this.micState = 'denied'; this.micError = e.message || String(e); }
+      try { await this._startMic(); if (!this.closed) this.micState = 'ready'; }
+      catch (e) {
+        this._stopMic();
+        if (this.closed) return 'off';
+        this.micState = 'denied';
+        this.micError = e.message || String(e);
+      }
     }
     return this.micState;
   }
@@ -147,6 +152,7 @@ class CameraCall {
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
+    if (this.closed) return this._stopMic();
     const src = this.ctx.createMediaStreamSource(this.stream);
     const sink = this.ctx.createGain();
     sink.gain.value = 0;                 // keep the capture node pulled without hearing yourself
@@ -154,11 +160,13 @@ class CameraCall {
     if (this.ctx.audioWorklet) {
       try {
         await withTimeout(this.ctx.audioWorklet.addModule('/static/mic-worklet.js'), 4000, 'AudioWorklet');
+        if (this.closed) return;
         this.node = new AudioWorkletNode(this.ctx, 'mic-8k', { numberOfOutputs: 1, outputChannelCount: [1] });
         this.node.port.onmessage = e => this._micFrame(e.data);
         src.connect(this.node).connect(sink);
         return;
       } catch (e) {
+        if (this.closed) return;
         console.warn('AudioWorklet unavailable, falling back to ScriptProcessor:', e.message);
       }
     }
@@ -194,11 +202,12 @@ class CameraCall {
     if (!codecs.length) return this._snapshots(video, img);
     const ms = new MS();
     if (window.ManagedMediaSource) { video.disableRemotePlayback = true; video.srcObject = ms; }
-    else video.src = URL.createObjectURL(ms);
+    else video.src = this.videoUrl = URL.createObjectURL(ms);
     video.muted = true;
     video.playsInline = true;
     let gotData = false;
     ms.addEventListener('sourceopen', () => {
+      if (this.closed) return;
       const vws = this.vws = new WebSocket(wsUrl(`/api/cameras/${encodeURIComponent(this.id)}/video`));
       vws.binaryType = 'arraybuffer';
       let sb = null;
@@ -255,6 +264,12 @@ class CameraCall {
     this.snapTimer = setTimeout(next, 0);
   }
 
+  _stopMic() {
+    if (this.stream) this.stream.getTracks().forEach(t => t.stop());
+    this.stream = null;
+    this.micState = 'off';
+  }
+
   stop() {
     if (this.closed) return;
     this.closed = true;
@@ -262,7 +277,8 @@ class CameraCall {
     try { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify({ type: 'hangup' })); } catch { /* closing */ }
     try { this.ws && this.ws.close(); } catch { /* closed */ }
     try { this.vws && this.vws.close(); } catch { /* closed */ }
-    if (this.stream) this.stream.getTracks().forEach(t => t.stop());
+    if (this.videoUrl) URL.revokeObjectURL(this.videoUrl);
+    this._stopMic();
     if (this.ctx) this.ctx.close().catch(() => {});
   }
 }
